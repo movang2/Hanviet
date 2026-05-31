@@ -1,0 +1,6 @@
+{
+  "name": "HanVi Browser",
+  "description": "Trình duyệt Hàn Việt Song Ngữ thông minh hỗ trợ dịch văn bản trực tiếp trên trang web, hiển thị song ngữ dạng phụ đề 2 dòng, và đọc TTS tiếng Hàn kèm tiếng Việt song hành.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
