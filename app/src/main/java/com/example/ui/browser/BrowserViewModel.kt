@@ -20,14 +20,27 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import com.example.data.entity.VocabularyEntity
+import com.example.data.dao.VocabularyDao
+
 class BrowserViewModel(application: Application) : AndroidViewModel(application) {
     private val repository: HistoryRepository
+    private val database = AppDatabase.getDatabase(application)
+    private val vocabDao = database.vocabularyDao()
     
     val bookmarks: StateFlow<List<HistoryItem>>
     val recentHistory: StateFlow<List<HistoryItem>>
+    
+    // Persistent Vocabulary Study Notebook Flow
+    val storedVocabularies: StateFlow<List<VocabularyEntity>> = vocabDao.getAllVocabularyFlow().stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
 
     init {
-        val database = AppDatabase.getDatabase(application)
         repository = HistoryRepository(database.historyDao())
         
         bookmarks = repository.bookmarks.stateIn(
@@ -57,6 +70,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val _isBookmarked = MutableStateFlow(false)
     val isBookmarked = _isBookmarked.asStateFlow()
+
+    // Vocabulary Sorting Modes
+    enum class VocabSortOrder {
+        CHRONOLOGICAL, ALPHA_KO, WORD_LENGTH
+    }
+    private val _vocabSortOrder = MutableStateFlow(VocabSortOrder.CHRONOLOGICAL)
+    val vocabSortOrder = _vocabSortOrder.asStateFlow()
+
+    fun setVocabSortOrder(order: VocabSortOrder) {
+        _vocabSortOrder.value = order
+    }
+
+    // Interactive Word Detail Popup States (for study click lookup)
+    data class WordDetail(val word: String, val translation: String, val isSaved: Boolean)
+    private val _activeWordDetail = MutableStateFlow<WordDetail?>(null)
+    val activeWordDetail = _activeWordDetail.asStateFlow()
 
     // Web translation states
     private val _isWebTranslating = MutableStateFlow(false)
@@ -111,6 +140,15 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _playbackSpeed = MutableStateFlow(1.0f)
     val playbackSpeed = _playbackSpeed.asStateFlow()
 
+    private val _playbackPitch = MutableStateFlow(1.0f)
+    val playbackPitch = _playbackPitch.asStateFlow()
+
+    private val _selectedKoVoice = MutableStateFlow("")
+    val selectedKoVoice = _selectedKoVoice.asStateFlow()
+
+    private val _selectedViVoice = MutableStateFlow("")
+    val selectedViVoice = _selectedViVoice.asStateFlow()
+
     // Vocabulary states
     enum class QueueMode {
         VOCABULARY, SENTENCES
@@ -120,7 +158,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val playbackQueueMode = _playbackQueueMode.asStateFlow()
 
     private val _vocabList = MutableStateFlow<List<VocabularyItem>>(emptyList())
-    val vocabList = _vocabList.asStateFlow()
+    // Sorted list version based on active user sorting preference
+    val vocabList: StateFlow<List<VocabularyItem>> = combine(_vocabList, _vocabSortOrder) { list, order ->
+        when (order) {
+            VocabSortOrder.CHRONOLOGICAL -> list
+            VocabSortOrder.ALPHA_KO -> list.sortedBy { it.word }
+            VocabSortOrder.WORD_LENGTH -> list.sortedByDescending { it.word.length }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _isExtractingVocab = MutableStateFlow(false)
     val isExtractingVocab = _isExtractingVocab.asStateFlow()
@@ -278,6 +323,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
                 _readerSentences.value = pairs
 
+                // Restore reading position if we have a saved one for this URL
+                val savedProgress = getSavedPosition(_currentUrl.value)
+                if (savedProgress >= 0 && savedProgress < pairs.size) {
+                    _activeSentenceIndex.value = savedProgress
+                }
+
                 // Extract and translate intermediate or advanced vocabularies automatically!
                 extractVocabularyFromSentences(pairs)
 
@@ -404,6 +455,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _playbackSpeed.value = speed
     }
 
+    fun setPlaybackPitch(pitch: Float) {
+        _playbackPitch.value = pitch
+    }
+
+    fun setSelectedKoVoice(voice: String) {
+        _selectedKoVoice.value = voice
+    }
+
+    fun setSelectedViVoice(voice: String) {
+        _selectedViVoice.value = voice
+    }
+
     fun playVocabularyItem(index: Int) {
         if (index >= 0 && index < _vocabList.value.size) {
             _playbackQueueMode.value = QueueMode.VOCABULARY
@@ -431,6 +494,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun updateActiveSentenceIndex(index: Int) {
         if (_playbackQueueMode.value == QueueMode.SENTENCES) {
             _activeSentenceIndex.value = index
+            savePosition(_currentUrl.value, index)
         } else {
             _activeVocabPlayIndex.value = index
         }
@@ -503,6 +567,86 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 _playbackQueueMode.value = QueueMode.VOCABULARY
                 _activeSentenceIndex.value = -1
                 _activeVocabPlayIndex.value = _vocabList.value.size - 1
+            }
+        }
+    }
+
+    // Save reading progress map
+    private val _savedPositions = mutableMapOf<String, Int>()
+
+    fun savePosition(url: String, index: Int) {
+        if (url.isNotEmpty() && url != "file://local_import_txt" && index >= 0) {
+            _savedPositions[url] = index
+        }
+    }
+
+    fun getSavedPosition(url: String): Int {
+        return if (url.isNotEmpty()) _savedPositions[url] ?: -1 else -1
+    }
+
+    // Load custom Local Text (.txt)
+    fun loadCustomText(text: String) {
+        _currentUrl.value = "file://local_import_txt"
+        _pageTitle.value = "Nhập tệp văn bản"
+        val jsonArray = JSONArray().apply {
+            put(text)
+        }
+        loadReaderContent(jsonArray.toString())
+    }
+
+    // Word popup definition interactions
+    fun showWordDetail(word: String) {
+        viewModelScope.launch {
+            val cleaned = word.filter { char ->
+                val code = char.code
+                code in 0xAC00..0xD7AF
+            }
+            if (cleaned.length < 2) return@launch
+
+            _isExtractingVocab.value = true
+            try {
+                // Fetch translation, utilizing cache if already lookup before
+                val translation = withContext(Dispatchers.IO) {
+                    val rawTrans = TranslationEngine.translateKoToVi("단어: $cleaned")
+                    rawTrans.replace("단어:", "")
+                        .trim()
+                        .removePrefix("đơn vị:")
+                        .removePrefix("Từ:")
+                        .removePrefix("từ:")
+                        .trim()
+                }
+                val isSaved = vocabDao.exists(cleaned)
+                _activeWordDetail.value = WordDetail(cleaned, translation, isSaved)
+            } catch (e: Exception) {
+                e.printStackTrace()
+            } finally {
+                _isExtractingVocab.value = false
+            }
+        }
+    }
+
+    fun dismissWordDetail() {
+        _activeWordDetail.value = null
+    }
+
+    fun toggleSaveWord(word: String, translation: String) {
+        viewModelScope.launch {
+            val cleaned = word.trim()
+            if (vocabDao.exists(cleaned)) {
+                vocabDao.deleteByWord(cleaned)
+                _activeWordDetail.value = _activeWordDetail.value?.copy(isSaved = false)
+            } else {
+                vocabDao.insertVocabulary(VocabularyEntity(cleaned, translation))
+                _activeWordDetail.value = _activeWordDetail.value?.copy(isSaved = true)
+            }
+        }
+    }
+
+    fun deleteStoredWord(word: String) {
+        viewModelScope.launch {
+            vocabDao.deleteByWord(word)
+            if (_activeWordDetail.value?.word == word) {
+                _activeWordDetail.value = _activeWordDetail.value?.copy(isSaved = false)
             }
         }
     }

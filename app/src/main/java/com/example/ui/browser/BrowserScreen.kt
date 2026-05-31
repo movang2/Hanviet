@@ -18,6 +18,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -41,6 +42,8 @@ import androidx.compose.foundation.text.ClickableText
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,6 +53,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.entity.HistoryItem
 import kotlinx.coroutines.launch
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.items
 
 val JS_INJECTION_CODE = """
 window.hanViSelector = {
@@ -167,6 +176,28 @@ fun BrowserScreen(
     val focusManager = LocalFocusManager.current
     val coroutineScope = rememberCoroutineScope()
 
+    val storedVocabularies by viewModel.storedVocabularies.collectAsStateWithLifecycle()
+    val vocabSortOrder by viewModel.vocabSortOrder.collectAsStateWithLifecycle()
+    val activeWordDetail by viewModel.activeWordDetail.collectAsStateWithLifecycle()
+
+    val txtFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        uri?.let {
+            try {
+                context.contentResolver.openInputStream(it)?.use { inputStream ->
+                    val content = inputStream.bufferedReader().use { reader -> reader.readText() }
+                    if (content.isNotEmpty()) {
+                        viewModel.loadCustomText(content)
+                        Toast.makeText(context, "Đã nhập tài liệu thành công!", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            } catch (e: Exception) {
+                Toast.makeText(context, "Mở tài liệu thất bại: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     val urlInput by viewModel.urlInput.collectAsStateWithLifecycle()
     val currentUrl by viewModel.currentUrl.collectAsStateWithLifecycle()
     val pageTitle by viewModel.pageTitle.collectAsStateWithLifecycle()
@@ -190,6 +221,9 @@ fun BrowserScreen(
     val activeIndex by viewModel.activeSentenceIndex.collectAsStateWithLifecycle()
     val speechMode by viewModel.speechMode.collectAsStateWithLifecycle()
     val playbackSpeed by viewModel.playbackSpeed.collectAsStateWithLifecycle()
+    val playbackPitch by viewModel.playbackPitch.collectAsStateWithLifecycle()
+    val selectedKoVoice by viewModel.selectedKoVoice.collectAsStateWithLifecycle()
+    val selectedViVoice by viewModel.selectedViVoice.collectAsStateWithLifecycle()
     val readerSentences by viewModel.readerSentences.collectAsStateWithLifecycle()
 
     val playbackQueueMode by viewModel.playbackQueueMode.collectAsStateWithLifecycle()
@@ -224,6 +258,20 @@ fun BrowserScreen(
         }
     }
 
+    var availableKoVoices by remember { mutableStateOf<List<android.speech.tts.Voice>>(emptyList()) }
+    var availableViVoices by remember { mutableStateOf<List<android.speech.tts.Voice>>(emptyList()) }
+
+    LaunchedEffect(ttsManager) {
+        ttsManager.onInitializedListener = {
+            availableKoVoices = ttsManager.getAvailableKoVoices()
+            availableViVoices = ttsManager.getAvailableViVoices()
+        }
+        if (ttsManager.isInitialized) {
+            availableKoVoices = ttsManager.getAvailableKoVoices()
+            availableViVoices = ttsManager.getAvailableViVoices()
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             ttsManager.shutdown()
@@ -236,6 +284,18 @@ fun BrowserScreen(
 
     LaunchedEffect(playbackSpeed) {
         ttsManager.setSpeed(playbackSpeed)
+    }
+
+    LaunchedEffect(playbackPitch) {
+        ttsManager.setPitch(playbackPitch)
+    }
+
+    LaunchedEffect(selectedKoVoice) {
+        ttsManager.setKoVoice(selectedKoVoice)
+    }
+
+    LaunchedEffect(selectedViVoice) {
+        ttsManager.setViVoice(selectedViVoice)
     }
 
     LaunchedEffect(isPlaying, activeIndex, activeVocabPlayIndex, playbackQueueMode, readerSentences, vocabList) {
@@ -372,6 +432,13 @@ fun BrowserScreen(
                         )
 
                         Spacer(modifier = Modifier.width(4.dp))
+
+                        IconButton(
+                            onClick = { txtFileLauncher.launch("text/plain") },
+                            modifier = Modifier.testTag("import_txt_button")
+                        ) {
+                            Icon(Icons.Filled.SnippetFolder, contentDescription = "Đọc file TXT", tint = MaterialTheme.colorScheme.primary)
+                        }
 
                         IconButton(
                             onClick = { showHistoryDialog = true },
@@ -693,6 +760,11 @@ fun BrowserScreen(
                     activeVocabPlayIndex = activeVocabPlayIndex,
                     isExtractingVocab = isExtractingVocab,
                     playVocabFirst = playVocabFirst,
+                    storedVocabularies = storedVocabularies,
+                    vocabSortOrder = vocabSortOrder,
+                    onSortOrderChanged = { viewModel.setVocabSortOrder(it) },
+                    onDeleteStoredWord = { viewModel.deleteStoredWord(it) },
+                    audioManager = ttsManager,
                     onPlayPause = { viewModel.togglePlayPause() },
                     onStop = { viewModel.stopSpeech() },
                     onNext = { viewModel.nextSentence() },
@@ -704,13 +776,131 @@ fun BrowserScreen(
                     onSpeechModeChanged = { viewModel.setSpeechMode(it) },
                     onClose = { viewModel.closeReader() },
                     onWordClicked = { word ->
-                        viewModel.addVocabularyItem(word)
-                        Toast.makeText(context, "Đã lưu từ '$word' vào học bạ trung - cao!", Toast.LENGTH_SHORT).show()
-                    }
+                        viewModel.showWordDetail(word)
+                    },
+                    pitch = playbackPitch,
+                    selectedKoVoice = selectedKoVoice,
+                    selectedViVoice = selectedViVoice,
+                    availableKoVoices = availableKoVoices,
+                    availableViVoices = availableViVoices,
+                    onPitchChanged = { viewModel.setPlaybackPitch(it) },
+                    onKoVoiceChanged = { viewModel.setSelectedKoVoice(it) },
+                    onViVoiceChanged = { viewModel.setSelectedViVoice(it) }
                 )
             }
         }
+
+        activeWordDetail?.let { detail ->
+            WordDetailDialog(
+                detail = detail,
+                audioManager = ttsManager,
+                onToggleSave = { word, translation ->
+                    viewModel.toggleSaveWord(word, translation)
+                },
+                onDismiss = {
+                    viewModel.dismissWordDetail()
+                }
+            )
+        }
     }
+}
+
+@Composable
+fun WordDetailDialog(
+    detail: BrowserViewModel.WordDetail,
+    audioManager: TextToSpeechManager?,
+    onToggleSave: (String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Khảo sát từ Hàn - Việt",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                IconButton(
+                    onClick = {
+                        audioManager?.speakSingleWord(detail.word)
+                    }
+                ) {
+                    Icon(
+                        Icons.Filled.VolumeUp,
+                        contentDescription = "Nghe phát âm",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = detail.word,
+                    fontSize = 32.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+
+                Divider(
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+
+                Text(
+                    text = "Ý NGHĨA",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black,
+                    color = MaterialTheme.colorScheme.primary,
+                    letterSpacing = 1.sp
+                )
+                
+                Spacer(modifier = Modifier.height(4.dp))
+                
+                Text(
+                    text = detail.translation.ifEmpty { "Đang dịch nghĩa qua AI..." },
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF047857),
+                    lineHeight = 24.sp
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onToggleSave(detail.word, detail.translation)
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (detail.isSaved) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                )
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (detail.isSaved) Icons.Filled.Star else Icons.Filled.StarBorder,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(if (detail.isSaved) "Xóa sổ tay" else "Lưu sổ tay ⭐")
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Đóng")
+            }
+        }
+    )
 }
 
 @Composable
@@ -779,6 +969,11 @@ fun ReaderTtsPane(
     activeVocabPlayIndex: Int?,
     isExtractingVocab: Boolean,
     playVocabFirst: Boolean,
+    storedVocabularies: List<com.example.data.entity.VocabularyEntity>,
+    vocabSortOrder: BrowserViewModel.VocabSortOrder,
+    onSortOrderChanged: (BrowserViewModel.VocabSortOrder) -> Unit,
+    onDeleteStoredWord: (String) -> Unit,
+    audioManager: TextToSpeechManager?,
     onPlayPause: () -> Unit,
     onStop: () -> Unit,
     onNext: () -> Unit,
@@ -789,11 +984,22 @@ fun ReaderTtsPane(
     onSpeedChanged: (Float) -> Unit,
     onSpeechModeChanged: (TextToSpeechManager.SpeechMode) -> Unit,
     onClose: () -> Unit,
-    onWordClicked: (String) -> Unit
+    onWordClicked: (String) -> Unit,
+    pitch: Float,
+    selectedKoVoice: String,
+    selectedViVoice: String,
+    availableKoVoices: List<android.speech.tts.Voice>,
+    availableViVoices: List<android.speech.tts.Voice>,
+    onPitchChanged: (Float) -> Unit,
+    onKoVoiceChanged: (String) -> Unit,
+    onViVoiceChanged: (String) -> Unit
 ) {
     val listState = rememberLazyListState()
     val vocabListState = rememberLazyListState()
-    var activeTab by remember { mutableStateOf(0) } // 0 = Bilingual sentences, 1 = Vocabulary review
+    var activeTab by remember { mutableStateOf(0) } // 0 = Bilingual sentences, 1 = Focus Solo Reader, 2 = Pocket Vocabulary Notebook
+    var vocabSubTab by remember { mutableStateOf(0) } // 0 = Web Extracted words, 1 = Personal Notebook Saved words
+    var showTtsSettings by remember { mutableStateOf(false) }
+    var isConfigMode by remember { mutableStateOf(false) }
     
     var isFullScreen by remember { mutableStateOf(true) } // Sẽ mặc định mở rộng toàn màn hình
     var scaleLevel by remember { mutableStateOf(1) } // 0 = Small, 1 = Medium, 2 = Large, 3 = XLarge
@@ -829,9 +1035,11 @@ fun ReaderTtsPane(
     // Auto switch tabs when playback target shifts
     LaunchedEffect(playbackQueueMode) {
         if (playbackQueueMode == BrowserViewModel.QueueMode.VOCABULARY) {
-            activeTab = 1
+            activeTab = 2 // Vocabulary list is tab 2 now
         } else if (playbackQueueMode == BrowserViewModel.QueueMode.SENTENCES && activeIndex >= 0) {
-            activeTab = 0
+            if (activeTab != 1) { // Stay in Focus card if already active
+                activeTab = 0
+            }
         }
     }
 
@@ -888,7 +1096,7 @@ fun ReaderTtsPane(
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                "Đọc Song Ngữ & TTS",
+                                if (isConfigMode) "Cấu hình Giọng đọc & TTS" else "Đọc Song Ngữ & TTS",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp,
                                 color = MaterialTheme.colorScheme.onSurface
@@ -907,7 +1115,7 @@ fun ReaderTtsPane(
                             }
                         }
                         Text(
-                            "Chạm từ tiếng Hàn để tra và bộ lọc lưu tự động",
+                            if (isConfigMode) "Tùy chỉnh chế độ, tốc độ và tông giọng" else "Chạm từ tiếng Hàn để tra và bộ lọc lưu tự động",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -973,53 +1181,67 @@ fun ReaderTtsPane(
 
             Divider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
-            // Tab selection for Bilingual sentences vs. Prominent/Intermediate Vocabularies
-            TabRow(
-                selectedTabIndex = activeTab,
-                containerColor = Color.Transparent,
-                contentColor = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 16.dp)
-            ) {
-                Tab(
-                    selected = activeTab == 0,
-                    onClick = { activeTab = 0 },
-                    text = { 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.Article, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Đoạn song ngữ", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                        } 
-                    }
-                )
-                Tab(
-                    selected = activeTab == 1,
-                    onClick = { activeTab = 1 },
-                    text = { 
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFFF59E0B))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Từ vựng trung - cao", fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                            if (vocabList.isNotEmpty()) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .background(MaterialTheme.colorScheme.primary, CircleShape)
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = vocabList.size.toString(),
-                                        color = Color.White,
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+            if (!isConfigMode) {
+                // Three-tab study modes (Song ngữ, Tập trung, Sổ tay)
+                TabRow(
+                    selectedTabIndex = activeTab,
+                    containerColor = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                ) {
+                    Tab(
+                        selected = activeTab == 0,
+                        onClick = { activeTab = 0 },
+                        text = { 
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.Article, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Sách song ngữ", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            } 
+                        }
+                    )
+                    Tab(
+                        selected = activeTab == 1,
+                        onClick = { activeTab = 1 },
+                        text = { 
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.Hearing, contentDescription = null, modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Đọc tập trung", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            } 
+                        }
+                    )
+                    Tab(
+                        selected = activeTab == 2,
+                        onClick = { activeTab = 2 },
+                        text = { 
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color(0xFFF59E0B))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Sổ tay từ", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                val totalCount = vocabList.size + storedVocabularies.size
+                                if (totalCount > 0) {
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .background(MaterialTheme.colorScheme.primary, CircleShape)
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = totalCount.toString(),
+                                            color = Color.White,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
-                            }
-                        } 
-                    }
-                )
-            }
+                            } 
+                        }
+                    )
+                }
 
-            Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(8.dp))
+            }
 
             // Swipeable or simple container columns
             Box(
@@ -1027,6 +1249,373 @@ fun ReaderTtsPane(
                     .weight(1f)
                     .fillMaxWidth()
             ) {
+                if (isConfigMode) {
+                    // Cấu hình/Thiết lập giọng đọc
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    Icons.Filled.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column {
+                                    Text(
+                                        "Cấu Hình Giọng Đọc & TTS",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Text(
+                                        "Tùy chỉnh thông số giọng đọc và ngôn ngữ theo sở thích của bạn.",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Speech Mode Selection
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text(
+                                    "Chế độ đọc",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                        .padding(2.dp)
+                                ) {
+                                    val modes = listOf(
+                                        SpeechModeOption(TextToSpeechManager.SpeechMode.BOTH_KO_VI, "Song Ngữ", Icons.Filled.CompareArrows),
+                                        SpeechModeOption(TextToSpeechManager.SpeechMode.KO_ONLY, "Hàn", Icons.Filled.Translate),
+                                        SpeechModeOption(TextToSpeechManager.SpeechMode.VI_ONLY, "Việt", Icons.Filled.Language)
+                                    )
+                                    modes.forEach { option ->
+                                        val isSel = speechMode == option.mode
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(if (isSel) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                                .clickable { onSpeechModeChanged(option.mode) }
+                                                .padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                Icon(
+                                                    option.icon, 
+                                                    contentDescription = null, 
+                                                    modifier = Modifier.size(14.dp), 
+                                                    tint = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text(
+                                                    option.label, 
+                                                    fontSize = 12.sp, 
+                                                    fontWeight = FontWeight.Bold, 
+                                                    color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Playback Speed Selector
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text(
+                                    "Tốc độ đọc",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                        .padding(2.dp)
+                                ) {
+                                    val speeds = listOf(0.8f, 1.0f, 1.25f, 1.5f)
+                                    speeds.forEach { spItem ->
+                                        val isSel = speed == spItem
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(if (isSel) MaterialTheme.colorScheme.primary else Color.Transparent)
+                                                .clickable { onSpeedChanged(spItem) }
+                                                .padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                "${spItem}x", 
+                                                fontSize = 12.sp, 
+                                                fontWeight = FontWeight.Bold, 
+                                                color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Pitch Adjustment Slider
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "Độ trầm bổng (Tông giọng)",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 13.sp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        "${String.format("%.2f", pitch)}x",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Slider(
+                                    value = pitch,
+                                    onValueChange = onPitchChanged,
+                                    valueRange = 0.75f..1.25f,
+                                    steps = 10,
+                                    modifier = Modifier.fillMaxWidth().height(32.dp)
+                                )
+                            }
+                        }
+
+                        // Korean Voice Selection
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text(
+                                    "Giọng đọc tiếng Hàn",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                if (availableKoVoices.isEmpty()) {
+                                    Text(
+                                        text = "Máy chỉ có giọng mặc định. Cập nhật 'Speech Services by Google' trong Android settings để nhận thêm giọng VIP.",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.73f),
+                                        lineHeight = 15.sp
+                                    )
+                                } else {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(vertical = 4.dp)
+                                    ) {
+                                        val isSelDefault = selectedKoVoice.isEmpty()
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(if (isSelDefault) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+                                                .clickable { onKoVoiceChanged("") }
+                                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                        ) {
+                                            Text(
+                                                "Mặc định",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isSelDefault) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        
+                                        availableKoVoices.forEach { voice ->
+                                            val isSel = selectedKoVoice == voice.name
+                                            val displayLabel = voice.name.substringAfter("ko-kr-x-")
+                                                .substringBefore("-local")
+                                                .replace("network", "VIP")
+                                                .uppercase()
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+                                                    .clickable { onKoVoiceChanged(voice.name) }
+                                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(
+                                                        text = displayLabel,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    if (voice.isNetworkConnectionRequired) {
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Icon(
+                                                            Icons.Filled.Cloud,
+                                                            contentDescription = "Online VIP",
+                                                            modifier = Modifier.size(12.dp),
+                                                            tint = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Vietnamese Voice Selection
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.2f)
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text(
+                                    "Giọng dịch tiếng Việt",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                if (availableViVoices.isEmpty()) {
+                                    Text(
+                                        text = "Sử dụng giọng tương thích tiếng Việt mặc định của hệ thống.",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.73f),
+                                        lineHeight = 15.sp
+                                    )
+                                } else {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .horizontalScroll(rememberScrollState())
+                                            .padding(vertical = 4.dp)
+                                    ) {
+                                        val isSelDefault = selectedViVoice.isEmpty()
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(if (isSelDefault) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+                                                .clickable { onViVoiceChanged("") }
+                                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                                        ) {
+                                            Text(
+                                                "Mặc định",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isSelDefault) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        
+                                        availableViVoices.forEach { voice ->
+                                            val isSel = selectedViVoice == voice.name
+                                            val displayLabel = voice.name.substringAfter("vi-vn-x-")
+                                                .substringBefore("-local")
+                                                .replace("network", "VIP")
+                                                .uppercase()
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+                                                    .clickable { onViVoiceChanged(voice.name) }
+                                                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                                            ) {
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    Text(
+                                                        text = displayLabel,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    if (voice.isNetworkConnectionRequired) {
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Icon(
+                                                            Icons.Filled.Cloud,
+                                                            contentDescription = "Online VIP",
+                                                            modifier = Modifier.size(12.dp),
+                                                            tint = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
                 if (activeTab == 0) {
                     // TAB 0: Bilingual sentences list
                     if (isTranslating) {
@@ -1127,223 +1716,316 @@ fun ReaderTtsPane(
                             }
                         }
                     }
-                } else {
-                    // TAB 1: Filtered Intermediate/Advanced Vocabulary Review
-                    Column(
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        // Switch option to play vocabulary before the paragraph
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
-                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
-                                .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                } else if (activeTab == 1) {
+                    // TAB 1: Đọc tập trung (Focus Solo Reader Mode)
+                    if (sentences.isEmpty()) {
+                        Column(
+                            modifier = Modifier.fillMaxSize().padding(16.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Phát tất cả từ vựng trước khi đọc bài",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                                Text(
-                                    text = "Đọc luân phiên Việt - Hàn toàn bộ từ mới trước khi phát bài đọc",
-                                    fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
-                                    lineHeight = 14.sp
-                                )
-                            }
-                            Switch(
-                                checked = playVocabFirst,
-                                onCheckedChange = { onTogglePlayVocabFirst() },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = MaterialTheme.colorScheme.primary
-                                )
-                            )
+                            Icon(Icons.Filled.Visibility, contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.outline)
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text("Chưa có câu nào để đọc tập trung", fontWeight = FontWeight.Bold)
+                            Text("Vui lòng tải hoặc duyệt một trang chứa bài báo học tiếng Hàn.", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline)
                         }
-
-                        // Giant highlighted card for the active playing vocabulary word!
-                        val activeVocabIdx = activeVocabPlayIndex ?: -1
-                        val activeItem = if (playbackQueueMode == BrowserViewModel.QueueMode.VOCABULARY && activeVocabIdx >= 0 && activeVocabIdx < vocabList.size) vocabList[activeVocabIdx] else null
-
-                        if (activeItem != null) {
+                    } else {
+                        val activeIdx = if (activeIndex >= 0 && activeIndex < sentences.size) activeIndex else 0
+                        val currentSentence = sentences[activeIdx]
+                        
+                        // Focus card with custom scroll and styling
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "CÂU ${activeIdx + 1} / ${sentences.size}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(6.dp))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                            
+                            Spacer(modifier = Modifier.height(24.dp))
+                            
                             Card(
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f)
-                                ),
-                                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
-                                shape = RoundedCornerShape(18.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 12.dp)
-                                    .border(2.5.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(18.dp))
+                                    .border(2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.3f), RoundedCornerShape(20.dp)),
+                                shape = RoundedCornerShape(20.dp),
+                                colors = CardDefaults.cardColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.15f)
+                                ),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                             ) {
                                 Column(
+                                    modifier = Modifier.padding(24.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    ClickableKoreanSentence(
+                                        text = currentSentence.first,
+                                        fontSize = (baseKoFontSize.value + 4).sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        lineHeight = (baseKoFontSize.value + 12).sp,
+                                        onWordClick = onWordClicked
+                                    )
+                                    
+                                    Spacer(modifier = Modifier.height(20.dp))
+                                    Divider(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.2f), thickness = 1.dp)
+                                    Spacer(modifier = Modifier.height(20.dp))
+                                    
+                                    Text(
+                                        text = currentSentence.second,
+                                        fontSize = (baseViFontSize.value + 3).sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color(0xFF047857), // Rich emerald 
+                                        textAlign = TextAlign.Center,
+                                        lineHeight = (baseViFontSize.value + 8).sp
+                                    )
+                                }
+                            }
+                            
+                            Spacer(modifier = Modifier.height(20.dp))
+                            Text(
+                                text = "Chạm vào từng từ Hàn để xem giải nghĩa ngay lập tức",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                                fontStyle = FontStyle.Italic
+                            )
+                        }
+                    }
+                } else if (activeTab == 2) {
+                    // TAB 2: Notebook study hub
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        // Sub-navigation tab row (0 = Web Extracted, 1 = Personal Notebook)
+                        TabRow(
+                            selectedTabIndex = vocabSubTab,
+                            containerColor = MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp),
+                            contentColor = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Tab(
+                                selected = vocabSubTab == 0,
+                                onClick = { vocabSubTab = 0 },
+                                text = { Text("Bài hôm nay (${vocabList.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                            )
+                            Tab(
+                                selected = vocabSubTab == 1,
+                                onClick = { vocabSubTab = 1 },
+                                text = { Text("Đẵ lưu cá nhân (${storedVocabularies.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold) }
+                            )
+                        }
+                        
+                        if (vocabSubTab == 0) {
+                            // Subtab 0: Automatically Extracted Vocabularies
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                // Add playVocabFirst switch options
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(20.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.Center
+                                        .padding(12.dp)
+                                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f), RoundedCornerShape(12.dp))
+                                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.15f), RoundedCornerShape(12.dp))
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            Icons.Filled.AutoAwesome,
-                                            contentDescription = null,
-                                            tint = Color(0xFFF59E0B),
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "FOCUS MODE - TỪ VỰNG ĐANG ĐỌC",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.ExtraBold,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            letterSpacing = 1.sp
+                                            text = "Phát tất cả từ vựng trước khi đọc bài",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Text(
+                                            text = "Đọc luân phiên Hàn - Việt toàn bộ từ mới trước khi phát bài đọc",
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+                                            lineHeight = 13.sp
                                         )
                                     }
-                                    Spacer(modifier = Modifier.height(14.dp))
-                                    Text(
-                                        text = activeItem.word,
-                                        fontSize = 34.sp,
-                                        fontWeight = FontWeight.Black,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        textAlign = TextAlign.Center
+                                    Switch(
+                                        checked = playVocabFirst,
+                                        onCheckedChange = { onTogglePlayVocabFirst() },
+                                        colors = SwitchDefaults.colors(checkedThumbColor = MaterialTheme.colorScheme.primary),
+                                        modifier = Modifier.scale(0.85f)
                                     )
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = activeItem.translation,
-                                        fontSize = 22.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF047857), // Rich green translation
-                                        textAlign = TextAlign.Center,
-                                        lineHeight = 28.sp
-                                    )
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    Box(
+                                }
+
+                                // Giant active card if playing vocabulary
+                                val activeVocabIdx = activeVocabPlayIndex ?: -1
+                                val activeItem = if (playbackQueueMode == BrowserViewModel.QueueMode.VOCABULARY && activeVocabIdx >= 0 && activeVocabIdx < vocabList.size) vocabList[activeVocabIdx] else null
+
+                                if (activeItem != null) {
+                                    Card(
+                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f)),
+                                        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
+                                        shape = RoundedCornerShape(16.dp),
                                         modifier = Modifier
-                                            .background(Color(0xFFFEF3C7), RoundedCornerShape(6.dp))
-                                            .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.4f), RoundedCornerShape(6.dp))
-                                            .padding(horizontal = 10.dp, vertical = 3.dp)
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                            .border(2.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(16.dp))
                                     ) {
-                                        Text(
-                                            text = "TOPIK II • Từ Vựng Đọc Lọc",
-                                            color = Color(0xFFD97706),
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                        Column(
+                                            modifier = Modifier.padding(16.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text("TỪ VỰNG ĐANG PHÁT", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                            Spacer(modifier = Modifier.height(10.dp))
+                                            Text(activeItem.word, fontSize = 28.sp, fontWeight = FontWeight.Black, color = MaterialTheme.colorScheme.onPrimaryContainer)
+                                            Text(activeItem.translation, fontSize = 20.sp, fontWeight = FontWeight.Bold, color = Color(0xFF047857), textAlign = TextAlign.Center)
+                                        }
+                                    }
+                                }
+
+                                if (isExtractingVocab) {
+                                    Column(
+                                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        verticalArrangement = Arrangement.Center,
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        CircularProgressIndicator(color = Color(0xFFF59E0B))
+                                        Spacer(modifier = Modifier.height(12.dp))
+                                        Text("Đang lọc từ vựng bật lên...", fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                } else if (vocabList.isEmpty()) {
+                                    Column(
+                                        modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp),
+                                        verticalArrangement = Arrangement.Center,
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(40.dp), tint = MaterialTheme.colorScheme.outline)
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Text("Chưa lọc được từ nào nổi bật Hôm nay", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                        Text("Nhấn vào các từ tiếng Hàn ở phần song ngữ để tự lưu lưu bút cá nhân!", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline, textAlign = TextAlign.Center)
+                                    }
+                                } else {
+                                    LazyColumn(
+                                        state = vocabListState,
+                                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        contentPadding = PaddingValues(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        itemsIndexed(vocabList) { idx, vocab ->
+                                            val isVocabActive = playbackQueueMode == BrowserViewModel.QueueMode.VOCABULARY && idx == activeVocabPlayIndex
+                                            Card(
+                                                colors = CardDefaults.cardColors(
+                                                    containerColor = if (isVocabActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
+                                                ),
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable { onVocabClicked(idx) }
+                                                    .border(
+                                                        width = if (isVocabActive) 2.dp else 1.dp,
+                                                        color = if (isVocabActive) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                                        shape = RoundedCornerShape(12.dp)
+                                                    )
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(vocab.word, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                                                        Text(vocab.translation, fontSize = 14.sp, color = Color(0xFF047857))
+                                                    }
+                                                    IconButton(onClick = { audioManager?.speakSingleWord(vocab.word) }) {
+                                                        Icon(Icons.Filled.VolumeUp, contentDescription = "Đọc thử", tint = MaterialTheme.colorScheme.primary)
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
-                        }
-
-                        if (isExtractingVocab) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth(),
-                                verticalArrangement = Arrangement.Center,
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                CircularProgressIndicator(color = Color(0xFFF59E0B))
-                                Spacer(modifier = Modifier.height(16.dp))
-                                Text("Đang phân tích & lọc từ vựng trung - cao cấp...", fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text("Dịch thuật chuẩn xác qua động cơ song ngữ", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
-                            }
-                        } else if (vocabList.isEmpty()) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth()
-                                    .padding(32.dp),
-                                verticalArrangement = Arrangement.Center,
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.outline)
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Text("Không lọc được từ vựng nổi bật", fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center)
-                                Text("Chạm từ vựng tiếng Hàn ở phần song ngữ để học bạ ghi lại!", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, textAlign = TextAlign.Center)
-                            }
                         } else {
-                            LazyColumn(
-                                state = vocabListState,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxWidth(),
-                                contentPadding = PaddingValues(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                itemsIndexed(vocabList) { idx, vocab ->
-                                    val isVocabActive = playbackQueueMode == BrowserViewModel.QueueMode.VOCABULARY && idx == activeVocabPlayIndex
-                                    Card(
-                                        colors = CardDefaults.cardColors(
-                                            containerColor = if (isVocabActive) {
-                                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.9f)
-                                            } else {
-                                                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                                            }
-                                        ),
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { onVocabClicked(idx) }
-                                            .border(
-                                                width = if (isVocabActive) 2.dp else 1.dp,
-                                                color = if (isVocabActive) MaterialTheme.colorScheme.primary else Color.Transparent,
-                                                shape = RoundedCornerShape(14.dp)
-                                            )
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(14.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                            // Subtab 1: Personal Saved Notebook with advanced sort and deletion
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                // Sorting selector row
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Sắp xếp:", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    
+                                    val sortingModes = listOf<Pair<BrowserViewModel.VocabSortOrder, String>>(
+                                        BrowserViewModel.VocabSortOrder.CHRONOLOGICAL to "Mới nhất",
+                                        BrowserViewModel.VocabSortOrder.ALPHA_KO to "A-Z",
+                                        BrowserViewModel.VocabSortOrder.WORD_LENGTH to "Tần suất"
+                                    )
+                                    
+                                    sortingModes.forEach { (order, label) ->
+                                        val isSel = vocabSortOrder == order
+                                        Box(
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(if (isSel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                                                .clickable { onSortOrderChanged(order) }
+                                                .padding(horizontal = 10.dp, vertical = 5.dp)
                                         ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Text(
-                                                        text = vocab.word,
-                                                        fontSize = if (isVocabActive) 22.sp else 18.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = if (isVocabActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                                                    )
-                                                    Spacer(modifier = Modifier.width(8.dp))
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .background(Color(0xFFFFFAF0), RoundedCornerShape(4.dp))
-                                                            .border(1.dp, Color(0xFFF59E0B).copy(alpha = 0.4f), RoundedCornerShape(4.dp))
-                                                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                                                    ) {
-                                                        Text(
-                                                            text = "TOPIK II",
-                                                            color = Color(0xFFD97706),
-                                                            fontSize = 9.sp,
-                                                            fontWeight = FontWeight.ExtraBold
-                                                        )
+                                            Text(
+                                                text = label,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (storedVocabularies.isEmpty()) {
+                                    Column(
+                                        modifier = Modifier.weight(1f).fillMaxWidth().padding(24.dp),
+                                        verticalArrangement = Arrangement.Center,
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Icon(Icons.Filled.Class, contentDescription = null, modifier = Modifier.size(40.dp), tint = MaterialTheme.colorScheme.outline)
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        Text("Sổ tay học tập đang trống", fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                        Text("Hãy mở mục song ngữ, chạm vào từ cần học rồi click 'Lưu sổ tay' để lưu trữ lâu dài nhé!", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline, textAlign = TextAlign.Center)
+                                    }
+                                } else {
+                                    LazyColumn(
+                                        modifier = Modifier.weight(1f).fillMaxWidth(),
+                                        contentPadding = PaddingValues(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        items(items = storedVocabularies, key = { it.word }) { vocab ->
+                                            Card(
+                                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+                                                shape = RoundedCornerShape(12.dp),
+                                                modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.2f), RoundedCornerShape(12.dp))
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(vocab.word, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                                                        Spacer(modifier = Modifier.height(2.dp))
+                                                        Text(vocab.translation, fontSize = 14.sp, color = Color(0xFF047857))
+                                                    }
+                                                    
+                                                    Row {
+                                                        IconButton(onClick = { audioManager?.speakSingleWord(vocab.word) }) {
+                                                            Icon(Icons.Filled.VolumeUp, contentDescription = "Phát âm", tint = MaterialTheme.colorScheme.primary)
+                                                        }
+                                                        IconButton(onClick = { onDeleteStoredWord(vocab.word) }) {
+                                                            Icon(Icons.Filled.Delete, contentDescription = "Xóa khỏi sổ tay", tint = MaterialTheme.colorScheme.error.copy(alpha = 0.82f))
+                                                        }
                                                     }
                                                 }
-                                                Spacer(modifier = Modifier.height(4.dp))
-                                                Text(
-                                                    text = vocab.translation,
-                                                    fontSize = if (isVocabActive) 17.sp else 14.sp,
-                                                    color = if (isVocabActive) MaterialTheme.colorScheme.primary else Color(0xFF047857),
-                                                    fontWeight = if (isVocabActive) FontWeight.Bold else FontWeight.Medium
-                                                )
-                                            }
-
-                                            IconButton(
-                                                onClick = { onVocabClicked(idx) },
-                                                colors = IconButtonDefaults.iconButtonColors(
-                                                    contentColor = if (isVocabActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                                                )
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (isVocabActive) Icons.Filled.VolumeUp else Icons.Filled.VolumeDown,
-                                                    contentDescription = "Nghe từ vựng",
-                                                    modifier = Modifier.size(24.dp)
-                                                )
                                             }
                                         }
                                     }
@@ -1352,137 +2034,121 @@ fun ReaderTtsPane(
                         }
                     }
                 }
-            }
+                } // Ends 'else' of isConfigMode
+            } // Ends Box wrapper
 
             // Player Bar Controller Interface
             Surface(
                 tonalElevation = 6.dp,
                 color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(16.dp)
-                ) {
-                    // Controls (Mode select & Speed select)
+                if (isConfigMode) {
+                    // Big button to apply and start reading
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(16.dp),
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Button(
+                            onClick = {
+                                isConfigMode = false
+                                if (!isPlaying) {
+                                    onPlayPause()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(52.dp)
+                        ) {
+                            Icon(
+                                Icons.Filled.Hearing,
+                                contentDescription = null,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                "Bắt đầu Đọc & TTS",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                color = MaterialTheme.colorScheme.onPrimary
+                            )
+                        }
+                    }
+                } else {
+                    // COMPACT SINGLE LANE player bar
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        // Play options: Mode
-                        Column {
-                            Text("Chế độ đọc TTS", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .padding(2.dp)
-                            ) {
-                                val modes = listOf(
-                                    SpeechModeOption(TextToSpeechManager.SpeechMode.BOTH_KO_VI, "Song Ngữ", Icons.Filled.CompareArrows),
-                                    SpeechModeOption(TextToSpeechManager.SpeechMode.KO_ONLY, "Hàn", Icons.Filled.Translate),
-                                    SpeechModeOption(TextToSpeechManager.SpeechMode.VI_ONLY, "Việt", Icons.Filled.Language)
-                                )
-                                modes.forEach { option ->
-                                    val isSel = speechMode == option.mode
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(if (isSel) MaterialTheme.colorScheme.primary else Color.Transparent)
-                                            .clickable { onSpeechModeChanged(option.mode) }
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(option.icon, contentDescription = null, modifier = Modifier.size(12.dp), tint = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(option.label, fontSize = 11.sp, fontWeight = FontWeight.Bold, color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        // Play options: Speed
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text("Tốc độ", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .padding(2.dp)
-                            ) {
-                                val speeds = listOf(0.8f, 1.0f, 1.25f)
-                                speeds.forEach { spItem ->
-                                    val isSel = speed == spItem
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(if (isSel) MaterialTheme.colorScheme.primary else Color.Transparent)
-                                            .clickable { onSpeedChanged(spItem) }
-                                            .padding(horizontal = 10.dp, vertical = 4.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text("${spItem}x", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = if (isSel) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // Player Buttons
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = onPrev,
-                            enabled = sentences.isNotEmpty() || (vocabList.isNotEmpty() && playbackQueueMode == BrowserViewModel.QueueMode.VOCABULARY),
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(Icons.Filled.SkipPrevious, contentDescription = "Trở về", modifier = Modifier.size(28.dp))
-                        }
-
-                        Spacer(modifier = Modifier.width(16.dp))
-
-                        FilledIconButton(
-                            onClick = onPlayPause,
-                            enabled = sentences.isNotEmpty() || vocabList.isNotEmpty(),
-                            colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = MaterialTheme.colorScheme.primary
-                            ),
-                            modifier = Modifier.size(56.dp)
+                        // Quick switch back to Settings Mode
+                        OutlinedButton(
+                            onClick = { isConfigMode = true },
+                            shape = RoundedCornerShape(8.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(36.dp)
                         ) {
                             Icon(
-                                if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = "Chạy/Dừng",
-                                modifier = Modifier.size(32.dp)
+                                Icons.Filled.Settings,
+                                contentDescription = "Cấu hình",
+                                modifier = Modifier.size(16.dp)
                             )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Cài đặt", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                         }
 
-                        Spacer(modifier = Modifier.width(16.dp))
-
-                        IconButton(
-                            onClick = onStop,
-                            enabled = sentences.isNotEmpty() || vocabList.isNotEmpty(),
-                            modifier = Modifier.size(48.dp)
+                        // Compact controls
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Icon(Icons.Filled.Stop, contentDescription = "Dừng lại", modifier = Modifier.size(28.dp))
-                        }
+                            IconButton(
+                                onClick = onPrev,
+                                enabled = sentences.isNotEmpty() || (vocabList.isNotEmpty() && playbackQueueMode == BrowserViewModel.QueueMode.VOCABULARY),
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Filled.SkipPrevious, contentDescription = "Trở về", modifier = Modifier.size(22.dp))
+                            }
 
-                        Spacer(modifier = Modifier.width(16.dp))
+                            FilledIconButton(
+                                onClick = onPlayPause,
+                                enabled = sentences.isNotEmpty() || vocabList.isNotEmpty(),
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary
+                                ),
+                                modifier = Modifier.size(42.dp)
+                            ) {
+                                Icon(
+                                    if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    contentDescription = "Chạy/Dừng",
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
 
-                        IconButton(
-                            onClick = onNext,
-                            enabled = sentences.isNotEmpty() || (vocabList.isNotEmpty() && playbackQueueMode == BrowserViewModel.QueueMode.VOCABULARY),
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(Icons.Filled.SkipNext, contentDescription = "Tiếp theo", modifier = Modifier.size(28.dp))
+                            IconButton(
+                                onClick = onStop,
+                                enabled = sentences.isNotEmpty() || vocabList.isNotEmpty(),
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Filled.Stop, contentDescription = "Dừng lại", modifier = Modifier.size(22.dp))
+                            }
+
+                            IconButton(
+                                onClick = onNext,
+                                enabled = sentences.isNotEmpty() || (vocabList.isNotEmpty() && playbackQueueMode == BrowserViewModel.QueueMode.VOCABULARY),
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(Icons.Filled.SkipNext, contentDescription = "Tiếp theo", modifier = Modifier.size(22.dp))
+                            }
                         }
                     }
                 }

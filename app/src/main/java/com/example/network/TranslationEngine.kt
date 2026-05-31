@@ -30,12 +30,32 @@ object TranslationEngine {
         return key.isNotEmpty() && key != "MY_GEMINI_API_KEY" && !key.startsWith("YOUR_")
     }
 
+    // Thread-safe memory cache to optimize speed and preserve API quota
+    private val translationCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun clearCache() {
+        translationCache.clear()
+    }
+
     suspend fun translateKoToVi(text: String): String {
-        return if (selectedEngine == EngineType.GEMINI && isGeminiAvailable()) {
-            translateKoToViGemini(text)
-        } else {
-            translateKoToViGoogle(text)
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return ""
+
+        // Return from cache if available (Instantaneous match!)
+        translationCache[trimmed]?.let {
+            return it
         }
+
+        val result = if (selectedEngine == EngineType.GEMINI && isGeminiAvailable()) {
+            translateKoToViGemini(trimmed)
+        } else {
+            translateKoToViGoogle(trimmed)
+        }
+
+        if (result.isNotEmpty()) {
+            translationCache[trimmed] = result
+        }
+        return result
     }
 
     /**

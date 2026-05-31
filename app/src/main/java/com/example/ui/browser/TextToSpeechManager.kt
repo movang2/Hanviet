@@ -3,6 +3,7 @@ package com.example.ui.browser
 import android.content.Context
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.speech.tts.Voice
 import android.util.Log
 import java.util.Locale
 
@@ -13,11 +14,19 @@ class TextToSpeechManager(
     enum class SpeechState { START, COMPLETED, ERROR }
 
     private var tts: TextToSpeech? = null
-    private var isInitialized = false
+    
+    var isInitialized = false
+        private set
+        
     private var sentences: List<Pair<String, String>> = emptyList() // Korean to Vietnamese
     private var currentIndex = -1
     private var speechMode: SpeechMode = SpeechMode.BOTH_KO_VI
     private var playbackSpeed: Float = 1.0f
+    private var playbackPitch: Float = 1.0f
+    private var selectedKoVoiceName: String = ""
+    private var selectedViVoiceName: String = ""
+
+    var onInitializedListener: (() -> Unit)? = null
 
     enum class SpeechMode {
         KO_ONLY, VI_ONLY, BOTH_KO_VI
@@ -27,6 +36,7 @@ class TextToSpeechManager(
         tts = TextToSpeech(context) { status ->
             if (status == TextToSpeech.SUCCESS) {
                 isInitialized = true
+                onInitializedListener?.invoke()
                 tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                     override fun onStart(utteranceId: String?) {
                         val parsedIndex = parseUtteranceId(utteranceId)
@@ -73,6 +83,60 @@ class TextToSpeechManager(
         tts?.setSpeechRate(speed)
     }
 
+    fun setPitch(pitch: Float) {
+        playbackPitch = pitch
+        tts?.setPitch(pitch)
+    }
+
+    fun setKoVoice(voiceName: String) {
+        selectedKoVoiceName = voiceName
+    }
+
+    fun setViVoice(voiceName: String) {
+        selectedViVoiceName = voiceName
+    }
+
+    fun getAvailableKoVoices(): List<Voice> {
+        if (!isInitialized) return emptyList()
+        return try {
+            tts?.voices?.filter { 
+                it.locale.language == "ko"
+            }?.sortedBy { it.name } ?: emptyList()
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    fun getAvailableViVoices(): List<Voice> {
+        if (!isInitialized) return emptyList()
+        return try {
+            tts?.voices?.filter { 
+                it.locale.language == "vi"
+            }?.sortedBy { it.name } ?: emptyList()
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
+    private fun setLanguageOrVoice(locale: Locale, voiceName: String) {
+        if (!isInitialized) return
+        var success = false
+        if (voiceName.isNotEmpty()) {
+            try {
+                val voice = tts?.voices?.firstOrNull { it.name == voiceName }
+                if (voice != null) {
+                    tts?.voice = voice
+                    success = true
+                }
+            } catch (e: java.lang.Exception) {
+                Log.e("TTS", "Error setting voice: $voiceName", e)
+            }
+        }
+        if (!success) {
+            tts?.language = locale
+        }
+    }
+
     fun setMode(mode: SpeechMode) {
         speechMode = mode
     }
@@ -86,32 +150,42 @@ class TextToSpeechManager(
         val item = items[index]
 
         tts?.setSpeechRate(playbackSpeed)
+        tts?.setPitch(playbackPitch)
 
         when (speechMode) {
             SpeechMode.KO_ONLY -> {
-                tts?.language = Locale.KOREAN
+                setLanguageOrVoice(Locale.KOREAN, selectedKoVoiceName)
                 val uId = "${index}_ko"
                 tts?.speak(item.first, TextToSpeech.QUEUE_FLUSH, null, uId)
             }
             SpeechMode.VI_ONLY -> {
-                tts?.language = Locale("vi", "VN")
+                setLanguageOrVoice(Locale("vi", "VN"), selectedViVoiceName)
                 val uId = "${index}_vi_only"
                 tts?.speak(item.second, TextToSpeech.QUEUE_FLUSH, null, uId)
             }
             SpeechMode.BOTH_KO_VI -> {
                 // Speak Korean segment first
-                tts?.language = Locale.KOREAN
+                setLanguageOrVoice(Locale.KOREAN, selectedKoVoiceName)
                 val uId = "${index}_ko"
                 tts?.speak(item.first, TextToSpeech.QUEUE_FLUSH, null, uId)
             }
         }
     }
 
+    fun speakSingleWord(word: String, locale: Locale = Locale.KOREAN) {
+        if (!isInitialized) return
+        tts?.setSpeechRate(playbackSpeed)
+        tts?.setPitch(playbackPitch)
+        val voiceName = if (locale.language == "ko") selectedKoVoiceName else selectedViVoiceName
+        setLanguageOrVoice(locale, voiceName)
+        tts?.speak(word, TextToSpeech.QUEUE_FLUSH, null, "single_word_${word.hashCode()}")
+    }
+
     private fun speakVietnamesePart(index: Int) {
         if (index < 0 || index >= sentences.size) return
         val item = sentences[index]
         
-        tts?.language = Locale("vi", "VN")
+        setLanguageOrVoice(Locale("vi", "VN"), selectedViVoiceName)
         val uId = "${index}_vi"
         tts?.speak(item.second, TextToSpeech.QUEUE_ADD, null, uId)
     }
