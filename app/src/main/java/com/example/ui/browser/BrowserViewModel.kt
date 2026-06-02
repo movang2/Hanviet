@@ -29,6 +29,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val repository: HistoryRepository
     private val database = AppDatabase.getDatabase(application)
     private val vocabDao = database.vocabularyDao()
+    private val sharedPrefs = application.getSharedPreferences("reader_default_settings", android.content.Context.MODE_PRIVATE)
     
     val bookmarks: StateFlow<List<HistoryItem>>
     val recentHistory: StateFlow<List<HistoryItem>>
@@ -134,19 +135,28 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _isPlayingTextToSpeech = MutableStateFlow(false)
     val isPlayingTextToSpeech = _isPlayingTextToSpeech.asStateFlow()
 
-    private val _speechMode = MutableStateFlow(TextToSpeechManager.SpeechMode.BOTH_KO_VI)
+    private val _speechMode = MutableStateFlow(
+        run {
+            val savedName = sharedPrefs.getString("speechMode", TextToSpeechManager.SpeechMode.BOTH_KO_VI.name)
+            try {
+                TextToSpeechManager.SpeechMode.valueOf(savedName ?: TextToSpeechManager.SpeechMode.BOTH_KO_VI.name)
+            } catch (e: Exception) {
+                TextToSpeechManager.SpeechMode.BOTH_KO_VI
+            }
+        }
+    )
     val speechMode = _speechMode.asStateFlow()
 
-    private val _playbackSpeed = MutableStateFlow(1.0f)
+    private val _playbackSpeed = MutableStateFlow(sharedPrefs.getFloat("speed", 1.0f))
     val playbackSpeed = _playbackSpeed.asStateFlow()
 
-    private val _playbackPitch = MutableStateFlow(1.0f)
+    private val _playbackPitch = MutableStateFlow(sharedPrefs.getFloat("pitch", 1.0f))
     val playbackPitch = _playbackPitch.asStateFlow()
 
-    private val _selectedKoVoice = MutableStateFlow("")
+    private val _selectedKoVoice = MutableStateFlow(sharedPrefs.getString("selectedKoVoice", "") ?: "")
     val selectedKoVoice = _selectedKoVoice.asStateFlow()
 
-    private val _selectedViVoice = MutableStateFlow("")
+    private val _selectedViVoice = MutableStateFlow(sharedPrefs.getString("selectedViVoice", "") ?: "")
     val selectedViVoice = _selectedViVoice.asStateFlow()
 
     // Vocabulary states
@@ -170,7 +180,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _isExtractingVocab = MutableStateFlow(false)
     val isExtractingVocab = _isExtractingVocab.asStateFlow()
 
-    private val _playVocabFirst = MutableStateFlow(true) // Checked by default to showcase the beautiful vocabulary player!
+    private val _playVocabFirst = MutableStateFlow(sharedPrefs.getBoolean("playVocabFirst", true)) // Checked by default to showcase the beautiful vocabulary player!
     val playVocabFirst = _playVocabFirst.asStateFlow()
 
     private val _activeVocabPlayIndex = MutableStateFlow<Int?>(-1)
